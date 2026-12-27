@@ -1,4 +1,4 @@
-﻿using Eshop.Domain.Dtos;
+using Eshop.Domain.Dtos;
 using Microsoft.IdentityModel.Tokens;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
@@ -26,26 +26,50 @@ namespace Eshop.Api
             return claims;
         }
 
+        /// <summary>HS256 needs a key of at least 256 bits (32 bytes) since .NET 8.</summary>
+        public static SymmetricSecurityKey GetSigningKey(IConfiguration configuration)
+        {
+            var key = configuration["Jwt:Key"];
+            if (string.IsNullOrEmpty(key) || Encoding.UTF8.GetByteCount(key) < 32)
+            {
+                throw new InvalidOperationException("Jwt:Key must be set and at least 32 characters long.");
+            }
+            return new SymmetricSecurityKey(Encoding.UTF8.GetBytes(key));
+        }
+
         public string GenerateTokenByClaims(List<Claim> claims)
         {
-            var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_configuration["Jwt:Key"]!));
-
-            // HmacSha256 MUST be larger than 128 bits, so the key can't be too short. At least 16 and more characters.
+            var key = GetSigningKey(_configuration);
             var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
 
             var token = new JwtSecurityToken(
                 _configuration["Jwt:Issuer"], // issuer
                 _configuration["Jwt:Issuer"], // audience
                 claims,
-                expires: DateTime.Now.AddDays(15),
+                expires: DateTime.UtcNow.AddDays(15),
                 signingCredentials: creds);
 
             return new JwtSecurityTokenHandler().WriteToken(token);
         }
 
-        public UserInfoDto GetUserInfoFromToken(string jwtEncodedString)
+        /// <summary>Returns the user info of a valid token (signature, issuer and expiry checked), or null.</summary>
+        public UserInfoDto? GetUserInfoFromToken(string jwtEncodedString)
         {
-            var token = new JwtSecurityToken(jwtEncodedString);
+            JwtSecurityToken token;
+            try
+            {
+                new JwtSecurityTokenHandler { MapInboundClaims = false }.ValidateToken(jwtEncodedString, new TokenValidationParameters
+                {
+                    ValidIssuer = _configuration["Jwt:Issuer"],
+                    ValidAudience = _configuration["Jwt:Issuer"],
+                    IssuerSigningKey = GetSigningKey(_configuration),
+                }, out var validated);
+                token = (JwtSecurityToken)validated;
+            }
+            catch (Exception ex) when (ex is SecurityTokenException or ArgumentException)
+            {
+                return null;
+            }
             return new UserInfoDto
             {
                 Id = int.Parse(token.Id),
