@@ -1,0 +1,37 @@
+# Runs this API with both eShop frontends.
+#   docker compose up --build
+# Then open http://localhost:5173 (React) or http://localhost:5174 (Vue 3).
+# Sign in as iansucode@mail.com / 0000 (admin).
+
+services:
+  api:
+    build: .
+    ports:
+      - 8000:8000
+    environment:
+      - Jwt__Key=${JWT_KEY:-local-dev-key-change-me-at-least-32-characters}
+    volumes:
+      - eshop-data:/data
+
+  web-react:
+    build:
+      context: https://github.com/ianSuCode/eshop.frontend-react.git#main
+      args:
+        VITE_API_URL: http://localhost:8000
+    depends_on:
+      - api
+    ports:
+      - 5173:80
+
+  web-vue:
+    build:
+      context: https://github.com/ianSuCode/eshop.frontend-vue3.git#main
+      args:
+        VITE_API_URL: http://localhost:8000
+    depends_on:
+      - api
+    ports:
+      - 5174:80
+
+volumes:
+  eshop-data: {}

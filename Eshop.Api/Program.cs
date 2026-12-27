@@ -1,10 +1,8 @@
-﻿using Eshop.Api;
+using Eshop.Api;
 using Eshop.Data;
 using Eshop.Domain;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
-using System.Text;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -19,10 +17,8 @@ builder.Services.AddCors(options =>
 });
 
 // Configure the database context
-builder.Services.AddDbContext<EshopDbContext>(options =>
-{
-    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection"));
-});
+// SQLite by default; set ConnectionStrings:SqlServer to use SQL Server instead
+builder.Services.AddDbContext<EshopDbContext>(options => DatabaseSetup.Configure(options, builder.Configuration));
 builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
 
 // Install-Package(dotnet add package) Microsoft.AspNetCore.Authentication.JwtBearer
@@ -46,7 +42,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
 
         ValidateIssuerSigningKey = true,
 
-        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Key"]!))
+        IssuerSigningKey = AuthService.GetSigningKey(builder.Configuration)
     };
 });
 
@@ -59,7 +55,11 @@ builder.Services.AddSingleton<AuthService>();
 
 var app = builder.Build();
 
-app.UseHttpsRedirection();
+// Create the database and load the sample data on the first start
+using (var scope = app.Services.CreateScope())
+{
+    SeedData.EnsureSeeded(scope.ServiceProvider.GetRequiredService<EshopDbContext>());
+}
 
 app.UseCors();
 

@@ -1,4 +1,4 @@
-﻿using Eshop.Domain;
+using Eshop.Domain;
 using Eshop.Domain.Dtos;
 using Eshop.Domain.Entities;
 using Eshop.Domain.Enums;
@@ -12,6 +12,7 @@ namespace Eshop.Api
         public static void Setup(WebApplication app)
         {
             app.MapGet("/", () => "Hello iansucode.eshop.backend-netcore!");
+            app.MapGet("/api/hello", () => new { Message = "Hello iansucode.eshop.backend-netcore!" });
 
             // category
             app.MapGet("/api/category", async (IUnitOfWork uow) =>
@@ -22,20 +23,25 @@ namespace Eshop.Api
             // product
             var productRoute = app.MapGroup("/api/product");
 
-            productRoute.MapGet("/", async (IUnitOfWork uow) =>
+            productRoute.MapGet("/", async (int? categoryId, IUnitOfWork uow) =>
             {
-                return await uow.ProductRepository.GetAllAsync();
+                // The frontends filter the product list with ?categoryId=
+                return categoryId.HasValue
+                    ? await uow.ProductRepository.FindAsync(p => p.CategoryId == categoryId.Value)
+                    : await uow.ProductRepository.GetAllAsync();
             });
 
-            productRoute.MapGet("/{id}", async (int id, IUnitOfWork uow) =>
+            productRoute.MapGet("/{id}", async (string id, IUnitOfWork uow) =>
             {
-                return await uow.ProductRepository.GetByIdAsync(id);
+                var product = int.TryParse(id, out var productId) ? await uow.ProductRepository.GetByIdAsync(productId) : null;
+                return product is null ? Results.BadRequest(new { Message = "Product not found" }) : Results.Ok(product);
             });
 
             // cart
             var cartRoute = app.MapGroup("/api/cart");
             cartRoute.MapPost("/", async (CartItemCountDto cartItemCountDto, ClaimsPrincipal user, IUnitOfWork uow) =>
             {
+                if (cartItemCountDto.Count < 1) return Results.BadRequest(new { Message = "count must be a positive whole number" });
                 var userId = int.Parse(user.Claims.FirstOrDefault(p => p.Type == "jti")!.Value);
                 var isSuccess = await uow.CartItemRepository.CreateOrUpdateItemAsync(cartItemCountDto, userId);
                 return isSuccess ? Results.Ok(new { Status = "success" }) : Results.BadRequest(new { Message = $"Product not found" });
@@ -68,7 +74,7 @@ namespace Eshop.Api
             {
                 if (login?.Email == null || login?.Password == null)
                 {
-                    return Results.BadRequest(new { Message = "Email and passowrd are required" });
+                    return Results.BadRequest(new { Message = "Email and password are required" });
                 }
                 if (await uow.UserRepository.IsExisted(login!.Email))
                 {
@@ -87,15 +93,16 @@ namespace Eshop.Api
                 uow.UserRepository.Add(newUser);
                 await uow.CompleteAsync();
 
-                return Results.Created($"/api/user/{newUser.Id}", newUser);
+                return Results.Created($"/api/user/{newUser.Id}", new { Status = "success" });
             });
 
             // order
             app.MapPost("/api/order", async (int[] productIds, ClaimsPrincipal user, IUnitOfWork uow) =>
             {
+                if (productIds.Length == 0) return Results.BadRequest(new { Message = "A list of product ids is required" });
                 var userId = int.Parse(user.Claims.FirstOrDefault(p => p.Type == "jti")!.Value);
                 await uow.OrderRepository.PlaceAsync(userId, productIds);
-                return Results.Ok(new { Status = "success" });
+                return Results.Created("/api/order", new { Status = "success" });
             }).RequireAuthorization();
 
             app.MapGet("/api/order", async (ClaimsPrincipal user, IUnitOfWork uow) =>
@@ -108,11 +115,16 @@ namespace Eshop.Api
             var authRoute = app.MapGroup("/api/auth");
             authRoute.MapPost("/login", async (UserLoginDto login, IUnitOfWork uow, AuthService authService) =>
             {
+                if (string.IsNullOrEmpty(login?.Email) || string.IsNullOrEmpty(login.Password))
+                {
+                    return Results.BadRequest(new { Message = "All fields are required" });
+                }
                 var user = await uow.UserRepository.FindByEmailAsync(login.Email);
-                if (user == null || !user.Active) return Results.Unauthorized();
-
-                var verified = BCrypt.Net.BCrypt.Verify(login.Password, user.Password);
-                if (!verified) return Results.Unauthorized();
+                if (user == null || !BCrypt.Net.BCrypt.Verify(login.Password, user.Password))
+                {
+                    return Results.Json(new { Message = "Wrong email or password" }, statusCode: 401);
+                }
+                if (!user.Active) return Results.Json(new { Message = "Inactive" }, statusCode: 401);
 
                 var roles = (await uow.UserRoleRepository.FindAsync(it => it.UserId == user.Id)).Select(it => it.Role.ToString()).ToList();
                 var userInfo = new UserInfoDto
@@ -154,7 +166,8 @@ namespace Eshop.Api
 
             authRoute.MapGet("/user-info/{token}", (string token, AuthService authService) =>
             {
-                return authService.GetUserInfoFromToken(token);
+                var userInfo = authService.GetUserInfoFromToken(token);
+                return userInfo is null ? Results.Json(new { Message = "Unauthorized" }, statusCode: 401) : Results.Ok(userInfo);
             });
 
             // admin
@@ -184,6 +197,9 @@ namespace Eshop.Api
 
             adminRoute.MapPatch("/order/change-state", async (OrderStateDto orderStateDto, IUnitOfWork uow) =>
             {
+                string[] states = ["new", "processing", "shipping", "done", "cancel"];
+                if (!states.Contains(orderStateDto.State)) return Results.BadRequest(new { Message = $"state must be one of: {string.Join(", ", states)}" });
+
                 var order = await uow.OrderRepository.GetByIdAsync(orderStateDto.Id);
                 if (order == null) return Results.BadRequest(new { Message = "Order not found" });
 
